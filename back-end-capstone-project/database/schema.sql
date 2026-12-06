@@ -31,9 +31,26 @@ CREATE TABLE product_recommendations (
 
 CREATE TABLE faqs (
     id VARCHAR(50) PRIMARY KEY,
+    chunk_id VARCHAR(50) UNIQUE,
     category VARCHAR(100),
     question TEXT NOT NULL,
     answer TEXT NOT NULL,
+    text_for_embedding TEXT,
+    related_products TEXT,
+    keywords TEXT[] DEFAULT '{}',
+    brand VARCHAR(150),
+    snapshot_date DATE,
+    status VARCHAR(50) DEFAULT 'Aktif',
+    metadata JSONB DEFAULT '{}'::jsonb,
     is_dummy BOOLEAN DEFAULT FALSE,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
+
+CREATE INDEX idx_faqs_category ON faqs(LOWER(category));
+CREATE INDEX idx_faqs_status ON faqs(status);
+CREATE INDEX idx_faqs_keywords ON faqs USING GIN(keywords);
+
+
+CREATE INDEX idx_faqs_category ON faqs(LOWER(category));
+CREATE INDEX idx_faqs_status ON faqs(status);
+CREATE INDEX idx_faqs_keywords ON faqs USING GIN(keywords);

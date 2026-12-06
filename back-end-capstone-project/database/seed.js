@@ -70,21 +70,50 @@ async function seedDatabase() {
     if (fs.existsSync(faqsPath)) {
       const faqs = JSON.parse(fs.readFileSync(faqsPath, 'utf8'));
       const faqQuery = `
-        INSERT INTO faqs (id, category, question, answer, is_dummy)
-        VALUES ($1, $2, $3, $4, $5)
+        INSERT INTO faqs (
+          id, chunk_id, category, question, answer,
+          text_for_embedding, related_products, keywords,
+          brand, snapshot_date, status, metadata, is_dummy
+        )
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, $13)
         ON CONFLICT (id) DO UPDATE SET
+          chunk_id = EXCLUDED.chunk_id,
           category = EXCLUDED.category,
           question = EXCLUDED.question,
           answer = EXCLUDED.answer,
+          text_for_embedding = EXCLUDED.text_for_embedding,
+          related_products = EXCLUDED.related_products,
+          keywords = EXCLUDED.keywords,
+          brand = EXCLUDED.brand,
+          snapshot_date = EXCLUDED.snapshot_date,
+          status = EXCLUDED.status,
+          metadata = EXCLUDED.metadata,
           is_dummy = EXCLUDED.is_dummy;
       `;
 
       for (const faq of faqs) {
+        const meta = faq.metadata && typeof faq.metadata === 'object' ? faq.metadata : {};
+        const faqId = faq.faq_id || faq.id;
+        const category = faq.topic || faq.category || null;
+        const relatedProducts = meta.related_products || faq.related_products || null;
+        const keywords = parseSizes(meta.keywords || faq.keywords);
+        const brand = meta.brand || faq.brand || null;
+        const snapshotDate = meta.snapshot_date || faq.snapshot_date || null;
+        const status = meta.status || faq.status || 'Aktif';
+
         await client.query(faqQuery, [
-          faq.id,
-          faq.category || null,
+          faqId,
+          faq.chunk_id || null,
+          category,
           faq.question,
           faq.answer,
+          faq.text_for_embedding || null,
+          relatedProducts,
+          keywords,
+          brand,
+          snapshotDate,
+          status,
+          JSON.stringify(meta),
           Boolean(faq.is_dummy),
         ]);
       }

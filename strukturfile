@@ -1,6 +1,5 @@
 back-endcapstone-project/
-├── src/
-│   ├── config/
+├── src/│   ├── config/
 │   │   ├── db.js                 # Konfigurasi pool koneksi PostgreSQL (pg)
 │   │   └── env.js                # Sentralisasi variabel .env (PORT, DB_URL, AI_API_URL)
 │   ├── controllers/
