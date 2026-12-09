@@ -540,6 +540,7 @@ module.exports = {
   getFaqById,
   searchFaqsForFallback,
   loadLocalFaqs,
-  clearLocalFaqCache,
+  clearLocalFaqs,
+  clearLocalFaqCache: clearLocalFaqs,
   normalizeFaqRecord,
 };

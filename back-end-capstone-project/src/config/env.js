@@ -25,10 +25,16 @@ const normalizeEndpoint = (value, defaultValue) => {
 };
 
 const ALLOWED_FAQ_SOURCES = new Set(['auto', 'db', 'json']);
+const ALLOWED_CART_STORAGE_MODES = new Set(['auto', 'db', 'memory']);
 
 const parseFaqDataSource = (value) => {
   const normalized = String(value || 'auto').trim().toLowerCase();
   return ALLOWED_FAQ_SOURCES.has(normalized) ? normalized : 'auto';
+};
+
+const parseCartStorageMode = (value) => {
+  const normalized = String(value || 'auto').trim().toLowerCase();
+  return ALLOWED_CART_STORAGE_MODES.has(normalized) ? normalized : 'auto';
 };
 
 const env = {
@@ -43,6 +49,7 @@ const env = {
   aiApiKey: process.env.AI_API_KEY || '',
   whatsappAdminUrl: process.env.WHATSAPP_ADMIN_URL || 'https://wa.me/6281234567890',
   faqDataSource: parseFaqDataSource(process.env.FAQ_DATA_SOURCE),
+  cartStorageMode: parseCartStorageMode(process.env.CART_STORAGE_MODE),
 };
 
 module.exports = env;

@@ -13,8 +13,8 @@ const corsOptions = {
     }
     return callback(null, false);
   },
-  methods: ['GET', 'POST', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'X-API-Key'],
+  methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-API-Key', 'X-Session-Id'],
 };
 
 app.use(cors(corsOptions));
@@ -31,10 +31,18 @@ app.get('/', (req, res) => {
       apiHealth: '/api/v1/health',
       products: '/api/v1/products',
       productDetail: '/api/v1/products/:id',
+      productRecommendations: '/api/v1/products/:id/recommendations',
+      recommendations: '/api/v1/recommendations',
+      recommendationDetail: '/api/v1/recommendations/:id',
       chat: '/api/v1/chat',
       faqs: '/api/v1/faqs',
       faqTopics: '/api/v1/faqs/topics',
       faqDetail: '/api/v1/faqs/:id',
+      cart: '/api/v1/cart',
+      wishlist: '/api/v1/wishlist',
+      checkout: '/api/v1/checkout',
+      checkoutOrders: '/api/v1/checkout/orders',
+      checkoutOrderDetail: '/api/v1/checkout/orders/:orderCode',
     },
   });
 });

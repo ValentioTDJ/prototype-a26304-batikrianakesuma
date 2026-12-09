@@ -9,11 +9,44 @@ const pool = new Pool({
 
 // Helper untuk memastikan format ukuran (sizes) selalu berupa Array
 const parseSizes = (sizes) => {
-  if (Array.isArray(sizes)) return sizes;
+  if (Array.isArray(sizes)) return sizes.map((s) => String(s).trim()).filter(Boolean);
   if (typeof sizes === 'string') {
     return sizes.split(',').map((s) => s.trim()).filter(Boolean);
   }
   return [];
+};
+
+// Helper untuk parsing harga baik angka maupun teks seperti "Rp2,550,000", "Rp775.000 - Rp1.175.000", atau "Pre-Order"
+const parsePrice = (rawPrice) => {
+  if (typeof rawPrice === 'number') {
+    return Number.isFinite(rawPrice) && rawPrice >= 0 ? Math.round(rawPrice) : 0;
+  }
+  if (typeof rawPrice === 'string') {
+    const trimmed = rawPrice.trim();
+    if (!trimmed || /pre-?order|contact/i.test(trimmed)) return 0;
+    const firstSegment = trimmed.split(/[\u2013\u2014-]/)[0];
+    const digits = firstSegment.replace(/[^0-9]/g, '');
+    const parsed = digits ? Number.parseInt(digits, 10) : 0;
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+  }
+  return 0;
+};
+
+// Helper untuk parsing boolean aman termasuk string "false"/"true"
+const parseBoolean = (val) => {
+  if (typeof val === 'boolean') return val;
+  if (typeof val === 'string') {
+    const normalized = val.trim().toLowerCase();
+    if (normalized === 'true' || normalized === '1') return true;
+    if (normalized === 'false' || normalized === '0' || normalized === '') return false;
+  }
+  return Boolean(val);
+};
+
+const cleanNullableString = (val) => {
+  if (val === undefined || val === null) return null;
+  const trimmed = String(val).trim();
+  return trimmed || null;
 };
 
 async function seedDatabase() {
@@ -49,18 +82,18 @@ async function seedDatabase() {
 
       for (const item of products) {
         await client.query(productQuery, [
-          item.id,
-          item.name,
-          item.category,
-          Number(item.price) || 0,
-          item.material || null,
-          item.motif || null,
-          item.color || null,
+          String(item.id || item['ID Produk'] || '').trim(),
+          String(item.name || item['Nama Produk'] || '').trim(),
+          String(item.category || item['Kategori'] || '').trim(),
+          parsePrice(item.price !== undefined ? item.price : item['Harga (Rp)']),
+          cleanNullableString(item.material !== undefined ? item.material : item['Bahan']),
+          cleanNullableString(item.motif),
+          cleanNullableString(item.color !== undefined ? item.color : item['Warna']),
           parseSizes(item.sizes),
-          item.care_instructions || null,
-          item.description || null,
-          item.image_url || null,
-          Boolean(item.is_dummy),
+          cleanNullableString(item.care_instructions),
+          cleanNullableString(item.description !== undefined ? item.description : item['Deskripsi']),
+          cleanNullableString(item.image_url !== undefined ? item.image_url : item['Gambar']),
+          parseBoolean(item.is_dummy),
         ]);
       }
       console.log(`Berhasil seed ${products.length} data produk.`);
@@ -123,22 +156,82 @@ async function seedDatabase() {
     
     const recsPath = path.join(__dirname, 'data', 'recommendations.json');
     if (fs.existsSync(recsPath)) {
-      const recs = JSON.parse(fs.readFileSync(recsPath, 'utf8'));
+      const rawRecs = JSON.parse(fs.readFileSync(recsPath, 'utf8'));
+
+      // Pastikan kolom rank dan match_reason tersedia jika tabel sudah dibuat sebelumnya
+      await client.query(`
+        ALTER TABLE product_recommendations
+        ADD COLUMN IF NOT EXISTS rank INTEGER CHECK (rank > 0);
+      `);
+      await client.query(`
+        ALTER TABLE product_recommendations
+        ADD COLUMN IF NOT EXISTS match_reason TEXT;
+      `);
+
+      const flattenedRecs = [];
+      if (Array.isArray(rawRecs)) {
+        for (const rec of rawRecs) {
+          if (rec && rec.product_id && rec.recommended_product_id) {
+            flattenedRecs.push({
+              product_id: String(rec.product_id).trim(),
+              recommended_product_id: String(rec.recommended_product_id).trim(),
+              similarity_score:
+                rec.similarity_score !== undefined && rec.similarity_score !== null
+                  ? Number(rec.similarity_score)
+                  : null,
+              rank: rec.rank !== undefined && rec.rank !== null ? Number(rec.rank) : null,
+              match_reason: cleanNullableString(rec.match_reason),
+            });
+          }
+        }
+      } else if (rawRecs && typeof rawRecs === 'object') {
+        for (const [key, entry] of Object.entries(rawRecs)) {
+          const sourceProductId = String((entry && entry.product_id) || key).trim();
+          const list = Array.isArray(entry && entry.recommendations)
+            ? entry.recommendations
+            : [];
+          for (const rec of list) {
+            const targetProductId = String(
+              (rec && (rec.recommended_product_id || rec.product_id)) || ''
+            ).trim();
+            if (!sourceProductId || !targetProductId || sourceProductId === targetProductId) {
+              continue;
+            }
+            flattenedRecs.push({
+              product_id: sourceProductId,
+              recommended_product_id: targetProductId,
+              similarity_score:
+                rec.similarity_score !== undefined && rec.similarity_score !== null
+                  ? Number(rec.similarity_score)
+                  : null,
+              rank: rec.rank !== undefined && rec.rank !== null ? Number(rec.rank) : null,
+              match_reason: cleanNullableString(rec.match_reason),
+            });
+          }
+        }
+      }
+
       const recQuery = `
-        INSERT INTO product_recommendations (product_id, recommended_product_id, similarity_score)
-        VALUES ($1, $2, $3)
+        INSERT INTO product_recommendations (
+          product_id, recommended_product_id, similarity_score, rank, match_reason
+        )
+        VALUES ($1, $2, $3, $4, $5)
         ON CONFLICT (product_id, recommended_product_id) DO UPDATE SET
-          similarity_score = EXCLUDED.similarity_score;
+          similarity_score = EXCLUDED.similarity_score,
+          rank = EXCLUDED.rank,
+          match_reason = EXCLUDED.match_reason;
       `;
 
-      for (const rec of recs) {
+      for (const rec of flattenedRecs) {
         await client.query(recQuery, [
           rec.product_id,
           rec.recommended_product_id,
-          rec.similarity_score || null,
+          rec.similarity_score,
+          rec.rank,
+          rec.match_reason,
         ]);
       }
-      console.log(`Berhasil seed ${recs.length} relasi rekomendasi.`);
+      console.log(`Berhasil seed ${flattenedRecs.length} relasi rekomendasi.`);
     }
 
     await client.query('COMMIT');

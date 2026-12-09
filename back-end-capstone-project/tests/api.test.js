@@ -58,11 +58,15 @@ const SAMPLE_RECOMMENDATIONS = [
     product_id: 'PRD-001',
     recommended_product_id: 'PRD-002',
     similarity_score: '0.9125',
+    rank: 1,
+    match_reason: 'Kategori Sama • Bahan Sutra • Segmen Harga Setara',
   },
   {
     product_id: 'PRD-001',
     recommended_product_id: 'PRD-003',
     similarity_score: '0.7850',
+    rank: 2,
+    match_reason: 'Gaya Formal Serupa',
   },
 ];
 
@@ -116,6 +120,10 @@ const SAMPLE_FAQS = [
 let mockFastApiServer;
 let mockFastApiMode = 'ok';
 let mockDbSimulateDown = false;
+let mockCartTablesMissing = false;
+let mockCartRows = [];
+let mockOrderRows = [];
+let mockOrderItemRows = [];
 let lastFastApiPayload = null;
 let lastFastApiHeaders = null;
 
@@ -124,6 +132,8 @@ let baseUrl;
 let recordedQueries = [];
 let db;
 let aiService;
+let cartService;
+let checkoutService;
 
 const filterMockProducts = (sql, params) => {
   let items = [...SAMPLE_PRODUCTS];
@@ -253,8 +263,58 @@ test.before(async () => {
       return { rows: found ? [found] : [] };
     }
 
+    if (sql.includes('COUNT(DISTINCT product_id)::int AS total') && sql.includes('product_recommendations')) {
+      const uniqueSources = new Set(SAMPLE_RECOMMENDATIONS.map((r) => r.product_id));
+      return { rows: [{ total: uniqueSources.size }] };
+    }
+
+    if (sql.includes('SELECT DISTINCT p.id, p.name, p.category') && sql.includes('FROM product_recommendations pr')) {
+      const uniqueIds = Array.from(new Set(SAMPLE_RECOMMENDATIONS.map((r) => r.product_id))).sort();
+      const limit = Number(params[0]) || 10;
+      const offset = Number(params[1]) || 0;
+      const rows = uniqueIds
+        .slice(offset, offset + limit)
+        .map((id) => SAMPLE_PRODUCTS.find((p) => p.id === id))
+        .filter(Boolean)
+        .map((p) => ({ id: p.id, name: p.name, category: p.category }));
+      return { rows };
+    }
+
+    if (sql.includes('FROM product_recommendations pr') && sql.includes('WHERE pr.product_id = ANY($1::text[])')) {
+      const sourceIds = params[0] || [];
+      const rows = SAMPLE_RECOMMENDATIONS.filter((r) => sourceIds.includes(r.product_id))
+        .map((r) => {
+          const target = SAMPLE_PRODUCTS.find((p) => p.id === r.recommended_product_id);
+          return target
+            ? {
+                source_product_id: r.product_id,
+                id: target.id,
+                name: target.name,
+                category: target.category,
+                price: target.price,
+                material: target.material,
+                motif: target.motif,
+                color: target.color,
+                sizes: target.sizes,
+                image_url: target.image_url,
+                is_dummy: target.is_dummy,
+                similarity_score: r.similarity_score,
+                rank: r.rank,
+                match_reason: r.match_reason,
+              }
+            : null;
+        })
+        .filter(Boolean);
+      return { rows };
+    }
+
     if (sql.includes('FROM product_recommendations pr')) {
-      const recs = SAMPLE_RECOMMENDATIONS.filter((r) => r.product_id === params[0])
+      let recs = SAMPLE_RECOMMENDATIONS.filter((r) => r.product_id === params[0]);
+      if (sql.includes('pr.similarity_score >= $2')) {
+        const minScore = Number(params[1]);
+        recs = recs.filter((r) => Number(r.similarity_score) >= minScore);
+      }
+      const mapped = recs
         .map((r) => {
           const target = SAMPLE_PRODUCTS.find((p) => p.id === r.recommended_product_id);
           return target
@@ -270,11 +330,19 @@ test.before(async () => {
                 image_url: target.image_url,
                 is_dummy: target.is_dummy,
                 similarity_score: r.similarity_score,
+                rank: r.rank,
+                match_reason: r.match_reason,
               }
             : null;
         })
         .filter(Boolean);
-      return { rows: recs };
+      if (sql.includes('LIMIT $')) {
+        const limitVal = Number(params[params.length - 1]);
+        if (Number.isFinite(limitVal) && limitVal > 0) {
+          return { rows: mapped.slice(0, limitVal) };
+        }
+      }
+      return { rows: mapped };
     }
 
     if (sql.includes('FROM products') && sql.includes('ILIKE ANY($1::text[])')) {
@@ -370,11 +438,274 @@ test.before(async () => {
       return { rows: items };
     }
 
+    if (sql.includes('cart_items')) {
+      if (mockCartTablesMissing) {
+        const tableErr = new Error('relation "cart_items" does not exist');
+        tableErr.code = '42P01';
+        throw tableErr;
+      }
+
+      if (sql.includes('INSERT INTO cart_items')) {
+        const [
+          id,
+          session_id,
+          product_id,
+          size,
+          quantity,
+          order_type,
+          custom_size_notes,
+          notes,
+        ] = params;
+        const now = new Date().toISOString();
+        const existing = mockCartRows.find(
+          (r) =>
+            r.session_id === session_id &&
+            r.product_id === product_id &&
+            r.size === size &&
+            r.order_type === order_type
+        );
+        if (existing) {
+          existing.quantity = Math.min(existing.quantity + Number(quantity), 99);
+          if (custom_size_notes !== null && custom_size_notes !== undefined) {
+            existing.custom_size_notes = custom_size_notes;
+          }
+          if (notes !== null && notes !== undefined) {
+            existing.notes = notes;
+          }
+          existing.updated_at = now;
+          return { rows: [{ ...existing }] };
+        }
+        const newRow = {
+          id,
+          session_id,
+          product_id,
+          size,
+          quantity: Number(quantity),
+          order_type,
+          custom_size_notes: custom_size_notes || null,
+          notes: notes || null,
+          created_at: now,
+          updated_at: now,
+        };
+        mockCartRows.push(newRow);
+        return { rows: [{ ...newRow }] };
+      }
+
+      if (sql.includes('SELECT') && sql.includes('WHERE ci.id = $1 AND ci.session_id = $2')) {
+        const [itemId, sessionId] = params;
+        const row = mockCartRows.find((r) => r.id === itemId && r.session_id === sessionId);
+        if (!row) return { rows: [] };
+        const prod = SAMPLE_PRODUCTS.find((p) => p.id === row.product_id);
+        return {
+          rows: [
+            {
+              ...row,
+              product_name: prod.name,
+              category: prod.category,
+              price: prod.price,
+              material: prod.material,
+              motif: prod.motif,
+              color: prod.color,
+              sizes: prod.sizes,
+              image_url: prod.image_url,
+              is_dummy: prod.is_dummy,
+            },
+          ],
+        };
+      }
+
+      if (sql.includes('SELECT') && sql.includes('WHERE ci.session_id = $1')) {
+        const [sessionId] = params;
+        const joined = mockCartRows
+          .filter((r) => r.session_id === sessionId)
+          .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))
+          .map((row) => {
+            const prod = SAMPLE_PRODUCTS.find((p) => p.id === row.product_id);
+            return {
+              ...row,
+              product_name: prod.name,
+              category: prod.category,
+              price: prod.price,
+              material: prod.material,
+              motif: prod.motif,
+              color: prod.color,
+              image_url: prod.image_url,
+              is_dummy: prod.is_dummy,
+            };
+          });
+        return { rows: joined };
+      }
+
+      if (sql.includes('UPDATE cart_items')) {
+        const [quantity, size, order_type, custom_size_notes, notes, itemId, sessionId] = params;
+        const row = mockCartRows.find((r) => r.id === itemId && r.session_id === sessionId);
+        if (!row) return { rows: [] };
+        const collision = mockCartRows.find(
+          (r) =>
+            r.id !== itemId &&
+            r.session_id === sessionId &&
+            r.product_id === row.product_id &&
+            r.size === size &&
+            r.order_type === order_type
+        );
+        if (collision) {
+          const conflictErr = new Error('duplicate key value violates unique constraint');
+          conflictErr.code = '23505';
+          throw conflictErr;
+        }
+        row.quantity = Number(quantity);
+        row.size = size;
+        row.order_type = order_type;
+        row.custom_size_notes = custom_size_notes;
+        row.notes = notes;
+        row.updated_at = new Date().toISOString();
+        return { rows: [{ ...row }] };
+      }
+
+      if (sql.includes('DELETE FROM cart_items') && sql.includes('WHERE id = $1 AND session_id = $2')) {
+        const [itemId, sessionId] = params;
+        const idx = mockCartRows.findIndex((r) => r.id === itemId && r.session_id === sessionId);
+        if (idx === -1) return { rows: [] };
+        const [removed] = mockCartRows.splice(idx, 1);
+        return { rows: [{ id: removed.id }] };
+      }
+
+      if (sql.includes('DELETE FROM cart_items') && sql.includes('WHERE session_id = $1')) {
+        const [sessionId] = params;
+        const removed = mockCartRows.filter((r) => r.session_id === sessionId);
+        mockCartRows = mockCartRows.filter((r) => r.session_id !== sessionId);
+        return { rows: removed.map((r) => ({ id: r.id })) };
+      }
+    }
+
+    if (sql.includes('dummy_orders') || sql.includes('dummy_order_items')) {
+      if (mockCartTablesMissing) {
+        const tableErr = new Error('relation "dummy_orders" does not exist');
+        tableErr.code = '42P01';
+        throw tableErr;
+      }
+
+      if (sql.includes('INSERT INTO dummy_orders')) {
+        const [
+          id,
+          order_code,
+          session_id,
+          order_type,
+          status,
+          customer_name,
+          customer_phone,
+          customer_email,
+          shipping_address,
+          shipping_city,
+          shipping_postal_code,
+          shipping_method,
+          payment_method,
+          subtotal,
+          shipping_cost,
+          total_amount,
+          dp_amount,
+          estimated_processing_days,
+          notes,
+          is_dummy,
+        ] = params;
+        const orderRow = {
+          id,
+          order_code,
+          session_id,
+          order_type,
+          status,
+          customer_name,
+          customer_phone,
+          customer_email,
+          shipping_address,
+          shipping_city,
+          shipping_postal_code,
+          shipping_method,
+          payment_method,
+          subtotal,
+          shipping_cost,
+          total_amount,
+          dp_amount,
+          estimated_processing_days,
+          notes,
+          is_dummy,
+          created_at: new Date().toISOString(),
+        };
+        mockOrderRows.push(orderRow);
+        return { rows: [{ ...orderRow }] };
+      }
+
+      if (sql.includes('INSERT INTO dummy_order_items')) {
+        const [
+          id,
+          order_id,
+          product_id,
+          product_name,
+          category,
+          unit_price,
+          quantity,
+          subtotal,
+          size,
+          order_type,
+          custom_size_notes,
+          image_url,
+        ] = params;
+        const itemRow = {
+          id,
+          order_id,
+          product_id,
+          product_name,
+          category,
+          unit_price,
+          quantity,
+          subtotal,
+          size,
+          order_type,
+          custom_size_notes,
+          image_url,
+        };
+        mockOrderItemRows.push(itemRow);
+        return { rows: [{ ...itemRow }] };
+      }
+
+      if (sql.includes('DELETE FROM dummy_orders WHERE id = $1')) {
+        mockOrderRows = mockOrderRows.filter((o) => o.id !== params[0]);
+        mockOrderItemRows = mockOrderItemRows.filter((i) => i.order_id !== params[0]);
+        return { rows: [] };
+      }
+
+      if (sql.includes('FROM dummy_orders') && sql.includes('WHERE session_id = $1')) {
+        const rows = mockOrderRows
+          .filter((o) => o.session_id === params[0])
+          .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
+        return { rows };
+      }
+
+      if (sql.includes('FROM dummy_orders') && sql.includes('WHERE LOWER(order_code) = LOWER($1)')) {
+        const target = String(params[0] || '').toLowerCase();
+        const found = mockOrderRows.find(
+          (o) => o.order_code.toLowerCase() === target || o.id.toLowerCase() === target
+        );
+        return { rows: found ? [{ ...found }] : [] };
+      }
+
+      if (sql.includes('FROM dummy_order_items') && sql.includes('WHERE order_id = ANY($1::text[])')) {
+        const ids = params[0] || [];
+        return { rows: mockOrderItemRows.filter((i) => ids.includes(i.order_id)) };
+      }
+
+      if (sql.includes('FROM dummy_order_items') && sql.includes('WHERE order_id = $1')) {
+        return { rows: mockOrderItemRows.filter((i) => i.order_id === params[0]) };
+      }
+    }
+
     return { rows: [] };
   };
   db.checkConnection = async () => true;
 
   aiService = require('../src/services/aiService');
+  cartService = require('../src/services/cartService');
+  checkoutService = require('../src/services/checkoutService');
   const app = require('../src/app');
 
   appServer = http.createServer(app);
@@ -395,8 +726,14 @@ test.beforeEach(() => {
   recordedQueries = [];
   mockFastApiMode = 'ok';
   mockDbSimulateDown = false;
+  mockCartTablesMissing = false;
+  mockCartRows = [];
+  mockOrderRows = [];
+  mockOrderItemRows = [];
   lastFastApiPayload = null;
   lastFastApiHeaders = null;
+  if (cartService) cartService.clearMemoryCartStore();
+  if (checkoutService) checkoutService.clearMemoryOrderStore();
 });
 
 test('1. GET /health and GET /api/v1/health return 200', async () => {
@@ -733,4 +1070,438 @@ test('20. POST /api/v1/chat falls back to embedded JSON FAQ when FastAPI returns
   assert.equal(body.data.fallback, true);
   assert.ok(body.data.sources.some((faq) => faq.faq_id === 'FAQ-028'));
   assert.match(body.data.reply, /14 hingga 21 hari kerja/);
+});
+
+test('21. GET /api/v1/cart requires session_id and returns 400 VALIDATION_ERROR when missing', async () => {
+  const res = await fetch(`${baseUrl}/api/v1/cart`);
+  assert.equal(res.status, 400);
+  const body = await res.json();
+
+  assert.equal(body.success, false);
+  assert.equal(body.error.code, 'VALIDATION_ERROR');
+});
+
+test('22. Wishlist/Cart supports adding Ready Stock & Pre-Order items and computes summary', async () => {
+  const headers = {
+    'Content-Type': 'application/json',
+    'X-Session-Id': 'sess-wishlist-1',
+  };
+
+  // Add Ready Stock via /wishlist alias
+  const resAdd1 = await fetch(`${baseUrl}/api/v1/wishlist/items`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      product_id: 'PRD-001',
+      size: 'M',
+      quantity: 1,
+      order_type: 'ready_stock',
+    }),
+  });
+  assert.equal(resAdd1.status, 201);
+  const bodyAdd1 = await resAdd1.json();
+  assert.equal(bodyAdd1.success, true);
+  assert.equal(bodyAdd1.data.product_id, 'PRD-001');
+  assert.equal(bodyAdd1.data.order_type, 'ready_stock');
+
+  // Add Pre-Order custom size via /cart
+  const resAdd2 = await fetch(`${baseUrl}/api/v1/cart/items`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      product_id: 'PRD-002',
+      size: 'Custom',
+      quantity: 1,
+      order_type: 'pre_order',
+      custom_size_notes: 'LD 94 cm, pinggang 76 cm',
+    }),
+  });
+  assert.equal(resAdd2.status, 201);
+  const bodyAdd2 = await resAdd2.json();
+  assert.equal(bodyAdd2.success, true);
+  assert.equal(bodyAdd2.data.order_type, 'pre_order');
+  assert.equal(bodyAdd2.data.size, 'Custom');
+
+  // Verify cart summary via GET /api/v1/cart
+  const resGet = await fetch(`${baseUrl}/api/v1/cart`, {
+    headers: { 'X-Session-Id': 'sess-wishlist-1' },
+  });
+  assert.equal(resGet.status, 200);
+  const bodyGet = await resGet.json();
+  assert.equal(bodyGet.data.items.length, 2);
+  assert.equal(bodyGet.data.summary.totalItems, 2);
+  assert.equal(bodyGet.data.summary.totalQuantity, 2);
+  assert.equal(bodyGet.data.summary.subtotal, 1250000 + 1850000);
+  assert.equal(bodyGet.data.summary.hasPreOrder, true);
+});
+
+test('23. Adding duplicate product+size+order_type increments quantity instead of duplicating row', async () => {
+  const headers = {
+    'Content-Type': 'application/json',
+    'X-Session-Id': 'sess-dup-1',
+  };
+
+  await fetch(`${baseUrl}/api/v1/cart/items`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ product_id: 'PRD-001', size: 'S', quantity: 1 }),
+  });
+
+  const resSecond = await fetch(`${baseUrl}/api/v1/cart/items`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ product_id: 'PRD-001', size: 'S', quantity: 2 }),
+  });
+  assert.equal(resSecond.status, 201);
+  const bodySecond = await resSecond.json();
+
+  assert.equal(bodySecond.meta.cart.items.length, 1);
+  assert.equal(bodySecond.meta.cart.items[0].quantity, 3);
+  assert.equal(bodySecond.meta.cart.summary.subtotal, 1250000 * 3);
+});
+
+test('24. PATCH and DELETE /api/v1/cart/items/:itemId update and remove cart items', async () => {
+  const headers = {
+    'Content-Type': 'application/json',
+    'X-Session-Id': 'sess-edit-1',
+  };
+
+  const resAdd = await fetch(`${baseUrl}/api/v1/cart/items`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ product_id: 'PRD-003', size: 'M', quantity: 1 }),
+  });
+  const added = await resAdd.json();
+  const itemId = added.data.id;
+
+  const resPatch = await fetch(`${baseUrl}/api/v1/cart/items/${itemId}`, {
+    method: 'PATCH',
+    headers,
+    body: JSON.stringify({ quantity: 2, notes: 'Tolong bungkus kado' }),
+  });
+  assert.equal(resPatch.status, 200);
+  const patched = await resPatch.json();
+  assert.equal(patched.data.quantity, 2);
+  assert.equal(patched.data.line_subtotal, 950000 * 2);
+  assert.equal(patched.data.notes, 'Tolong bungkus kado');
+
+  const resDelete = await fetch(`${baseUrl}/api/v1/cart/items/${itemId}`, {
+    method: 'DELETE',
+    headers: { 'X-Session-Id': 'sess-edit-1' },
+  });
+  assert.equal(resDelete.status, 200);
+  const deleted = await resDelete.json();
+  assert.equal(deleted.data.deletedId, itemId);
+  assert.equal(deleted.meta.cart.items.length, 0);
+});
+
+test('25. POST /api/v1/checkout rejects missing required fields and invalid phone format', async () => {
+  const res = await fetch(`${baseUrl}/api/v1/checkout`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Session-Id': 'sess-invalid-checkout',
+    },
+    body: JSON.stringify({
+      customer_name: '',
+      customer_phone: '12345',
+      shipping_address: 'Pendek',
+      shipping_city: '',
+    }),
+  });
+  assert.equal(res.status, 400);
+  const body = await res.json();
+
+  assert.equal(body.success, false);
+  assert.equal(body.error.code, 'VALIDATION_ERROR');
+  assert.ok(Array.isArray(body.error.details));
+  assert.ok(body.error.details.some((d) => d.field === 'customer_phone'));
+});
+
+test('26. End-to-end Dummy Checkout from cart creates Pre-Order/Mixed order and clears cart', async () => {
+  const sessionId = 'sess-e2e-checkout';
+  const headers = {
+    'Content-Type': 'application/json',
+    'X-Session-Id': sessionId,
+  };
+
+  await fetch(`${baseUrl}/api/v1/cart/items`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      product_id: 'PRD-001',
+      size: 'M',
+      quantity: 1,
+      order_type: 'ready_stock',
+    }),
+  });
+
+  await fetch(`${baseUrl}/api/v1/cart/items`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      product_id: 'PRD-002',
+      size: 'Custom',
+      quantity: 1,
+      order_type: 'pre_order',
+      custom_size_notes: 'LD 92 cm',
+    }),
+  });
+
+  const resCheckout = await fetch(`${baseUrl}/api/v1/checkout`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      customer_name: 'Ibu Ratna Sari',
+      customer_phone: '081234567890',
+      customer_email: 'ratna@example.com',
+      shipping_address: 'Jl. Kemang Raya No. 18, Jakarta Selatan',
+      shipping_city: 'Jakarta Selatan',
+      shipping_postal_code: '12730',
+      shipping_method: 'JNE_YES',
+      payment_method: 'dp_50_pre_order',
+      notes: 'Mohon dikirim sebelum tanggal 20',
+    }),
+  });
+  assert.equal(resCheckout.status, 201);
+  const checkoutBody = await resCheckout.json();
+
+  assert.equal(checkoutBody.success, true);
+  assert.equal(checkoutBody.data.is_dummy, true);
+  assert.equal(checkoutBody.data.order_type, 'mixed');
+  assert.equal(checkoutBody.data.subtotal, 3100000);
+  assert.equal(checkoutBody.data.shipping_cost, 45000);
+  assert.equal(checkoutBody.data.total_amount, 3145000);
+  assert.equal(checkoutBody.data.dp_amount, Math.ceil(3145000 * 0.5));
+  assert.match(checkoutBody.data.estimated_processing_days, /14-21 hari kerja/);
+  assert.match(checkoutBody.data.order_code, /^BRK-PO-/);
+  assert.match(checkoutBody.data.whatsapp_confirmation_url, /wa\.me\/6281234567890/);
+  assert.equal(checkoutBody.data.items.length, 2);
+
+  // Cart should be cleared after checkout
+  const resCartAfter = await fetch(`${baseUrl}/api/v1/cart`, {
+    headers: { 'X-Session-Id': sessionId },
+  });
+  const cartAfter = await resCartAfter.json();
+  assert.equal(cartAfter.data.items.length, 0);
+});
+
+test('27. GET /api/v1/checkout/orders and /:orderCode retrieve orders and return 404 for unknown code', async () => {
+  const sessionId = 'sess-orders-list';
+  const resCheckout = await fetch(`${baseUrl}/api/v1/checkout`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Session-Id': sessionId,
+    },
+    body: JSON.stringify({
+      customer_name: 'Siti Aminah',
+      customer_phone: '+6281234567891',
+      shipping_address: 'Jl. Dago Pakar No. 5, Bandung',
+      shipping_city: 'Bandung',
+      items: [{ product_id: 'PRD-003', size: 'L', quantity: 1, order_type: 'ready_stock' }],
+    }),
+  });
+  assert.equal(resCheckout.status, 201);
+  const created = await resCheckout.json();
+  const orderCode = created.data.order_code;
+
+  const resList = await fetch(`${baseUrl}/api/v1/checkout/orders`, {
+    headers: { 'X-Session-Id': sessionId },
+  });
+  assert.equal(resList.status, 200);
+  const listBody = await resList.json();
+  assert.equal(listBody.data.length, 1);
+  assert.equal(listBody.data[0].order_code, orderCode);
+
+  const resDetail = await fetch(`${baseUrl}/api/v1/checkout/orders/${orderCode}`);
+  assert.equal(resDetail.status, 200);
+  const detailBody = await resDetail.json();
+  assert.equal(detailBody.data.order_code, orderCode);
+  assert.equal(detailBody.data.items[0].product_name, 'Dress Batik Tulis Sekar Jagad');
+
+  const resNotFound = await fetch(`${baseUrl}/api/v1/checkout/orders/BRK-ORD-99999999-XXXX`);
+  assert.equal(resNotFound.status, 404);
+  const notFoundBody = await resNotFound.json();
+  assert.equal(notFoundBody.error.code, 'ORDER_NOT_FOUND');
+});
+
+test('28. Direct checkout uses authoritative server-side product prices regardless of client payload', async () => {
+  const resCheckout = await fetch(`${baseUrl}/api/v1/checkout`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Session-Id': 'sess-price-integrity',
+    },
+    body: JSON.stringify({
+      customer_name: 'Dewi Lestari',
+      customer_phone: '081345678901',
+      shipping_address: 'Jl. Sudirman Kav 10, Jakarta Pusat',
+      shipping_city: 'Jakarta Pusat',
+      shipping_method: 'JNE_REG',
+      items: [
+        {
+          product_id: 'PRD-001',
+          size: 'L',
+          quantity: 2,
+          price: 100, // tampered price should be ignored
+        },
+      ],
+    }),
+  });
+  assert.equal(resCheckout.status, 201);
+  const body = await resCheckout.json();
+
+  assert.equal(body.data.items[0].unit_price, 1250000);
+  assert.equal(body.data.subtotal, 2500000);
+  assert.equal(body.data.shipping_cost, 25000);
+  assert.equal(body.data.total_amount, 2525000);
+});
+
+test('29. Cart & Checkout gracefully fall back to in-memory storage when DB cart/order tables are missing (42P01)', async () => {
+  mockCartTablesMissing = true;
+  const sessionId = 'sess-mem-fallback';
+  const headers = {
+    'Content-Type': 'application/json',
+    'X-Session-Id': sessionId,
+  };
+
+  const resAdd = await fetch(`${baseUrl}/api/v1/cart/items`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      product_id: 'PRD-002',
+      size: 'M',
+      quantity: 1,
+      order_type: 'pre_order',
+    }),
+  });
+  assert.equal(resAdd.status, 201);
+  const addBody = await resAdd.json();
+  assert.equal(addBody.meta.cart.source, 'memory_fallback');
+
+  const resCheckout = await fetch(`${baseUrl}/api/v1/checkout`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      customer_name: 'Nadia Kusuma',
+      customer_phone: '081298765432',
+      shipping_address: 'Jl. Malioboro No. 45, Yogyakarta',
+      shipping_city: 'Yogyakarta',
+    }),
+  });
+  assert.equal(resCheckout.status, 201);
+  const checkoutBody = await resCheckout.json();
+  assert.equal(checkoutBody.meta.source, 'memory_fallback');
+  assert.equal(checkoutBody.data.order_type, 'pre_order');
+  assert.equal(checkoutBody.data.subtotal, 1850000);
+
+  const resOrder = await fetch(
+    `${baseUrl}/api/v1/checkout/orders/${checkoutBody.data.order_code}`
+  );
+  assert.equal(resOrder.status, 200);
+  const orderBody = await resOrder.json();
+  assert.equal(orderBody.meta.source, 'memory_fallback');
+});
+
+test('30. database/data/recommendations.json contains 44 valid entries (176 total recommendations)', () => {
+  const recsMap = require('../database/data/recommendations.json');
+  const keys = Object.keys(recsMap);
+  assert.equal(keys.length, 44);
+
+  let totalRelations = 0;
+  for (const key of keys) {
+    const entry = recsMap[key];
+    assert.equal(entry.product_id, key);
+    assert.equal(Array.isArray(entry.recommendations), true);
+    assert.equal(entry.recommendations.length, 4);
+
+    for (const rec of entry.recommendations) {
+      totalRelations += 1;
+      assert.notEqual(rec.product_id, key);
+      assert.equal(
+        typeof rec.similarity_score === 'number' &&
+          rec.similarity_score >= 0 &&
+          rec.similarity_score <= 1,
+        true
+      );
+      assert.equal(Number.isInteger(rec.rank) && rec.rank >= 1, true);
+    }
+  }
+  assert.equal(totalRelations, 176);
+});
+
+test('31. GET /api/v1/products/PRD-001/recommendations returns ranked DB recommendations', async () => {
+  const res = await fetch(`${baseUrl}/api/v1/products/PRD-001/recommendations`);
+  assert.equal(res.status, 200);
+  const body = await res.json();
+
+  assert.equal(body.success, true);
+  assert.equal(body.meta.source, 'database');
+  assert.equal(body.data.product_id, 'PRD-001');
+  assert.equal(body.data.recommendations.length, 2);
+  assert.equal(body.data.recommendations[0].id, 'PRD-002');
+  assert.equal(body.data.recommendations[0].rank, 1);
+  assert.equal(body.data.recommendations[0].similarity_score, 0.9125);
+  assert.match(body.data.recommendations[0].match_reason, /Bahan Sutra/);
+});
+
+test('32. GET /api/v1/products/PRD-001/recommendations supports limit and minScore filters', async () => {
+  const res = await fetch(`${baseUrl}/api/v1/products/PRD-001/recommendations?limit=1&minScore=0.85`);
+  assert.equal(res.status, 200);
+  const body = await res.json();
+
+  assert.equal(body.success, true);
+  assert.equal(body.data.recommendations.length, 1);
+  assert.equal(body.data.recommendations[0].id, 'PRD-002');
+  assert.equal(body.meta.filters.limit, 1);
+  assert.equal(body.meta.filters.minScore, 0.85);
+
+  const resInvalid = await fetch(`${baseUrl}/api/v1/products/PRD-001/recommendations?minScore=1.5`);
+  assert.equal(resInvalid.status, 400);
+  const bodyInvalid = await resInvalid.json();
+  assert.equal(bodyInvalid.error.code, 'VALIDATION_ERROR');
+});
+
+test('33. GET /api/v1/products/NON-EXISTENT/recommendations returns 404 PRODUCT_NOT_FOUND', async () => {
+  const res = await fetch(`${baseUrl}/api/v1/products/NON-EXISTENT/recommendations`);
+  assert.equal(res.status, 404);
+  const body = await res.json();
+
+  assert.equal(body.success, false);
+  assert.equal(body.error.code, 'PRODUCT_NOT_FOUND');
+});
+
+test('34. GET /api/v1/products/BRK-001/recommendations falls back to recommendations.json when DB is down', async () => {
+  mockDbSimulateDown = true;
+
+  const res = await fetch(`${baseUrl}/api/v1/products/BRK-001/recommendations`);
+  assert.equal(res.status, 200);
+  const body = await res.json();
+
+  assert.equal(body.success, true);
+  assert.equal(body.meta.source, 'json_fallback');
+  assert.equal(body.data.product_id, 'BRK-001');
+  assert.equal(body.data.recommendations.length, 4);
+  assert.equal(body.data.recommendations[0].id, 'BRK-002');
+  assert.equal(body.data.recommendations[0].rank, 1);
+  assert.equal(body.data.recommendations[0].similarity_score, 0.5968);
+});
+
+test('35. GET /api/v1/recommendations and /api/v1/recommendations/:id aliases work cleanly', async () => {
+  mockDbSimulateDown = true;
+
+  const resDetail = await fetch(`${baseUrl}/api/v1/recommendations/BRK-001?limit=2`);
+  assert.equal(resDetail.status, 200);
+  const bodyDetail = await resDetail.json();
+  assert.equal(bodyDetail.data.product_id, 'BRK-001');
+  assert.equal(bodyDetail.data.recommendations.length, 2);
+
+  const resAll = await fetch(`${baseUrl}/api/v1/recommendations?page=1&limit=5`);
+  assert.equal(resAll.status, 200);
+  const bodyAll = await resAll.json();
+  assert.equal(bodyAll.success, true);
+  assert.equal(bodyAll.data.length, 5);
+  assert.equal(bodyAll.meta.pagination.totalItems, 44);
+  assert.equal(bodyAll.meta.source, 'json_fallback');
 });
