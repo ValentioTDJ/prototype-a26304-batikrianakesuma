@@ -1,4 +1,4 @@
-CREATE TABLE products (
+CREATE TABLE IF NOT EXISTS products (
     id VARCHAR(50) PRIMARY KEY,
     name VARCHAR(255) NOT NULL,
     category VARCHAR(100) NOT NULL,       -- mis. Kebaya, Dress, Kemeja, Kain
@@ -15,13 +15,13 @@ CREATE TABLE products (
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE INDEX idx_products_category ON products(category);
-CREATE INDEX idx_products_price ON products(price);
-CREATE INDEX idx_products_name ON products(LOWER(name));
+CREATE INDEX IF NOT EXISTS idx_products_category ON products(category);
+CREATE INDEX IF NOT EXISTS idx_products_price ON products(price);
+CREATE INDEX IF NOT EXISTS idx_products_name ON products(LOWER(name));
 
 
 -- 2. Tabel Rekomendasi Produk Serupa (Diisi dari hasil olahan tim DS)
-CREATE TABLE product_recommendations (
+CREATE TABLE IF NOT EXISTS product_recommendations (
     product_id VARCHAR(50) REFERENCES products(id) ON DELETE CASCADE,
     recommended_product_id VARCHAR(50) REFERENCES products(id) ON DELETE CASCADE,
     similarity_score NUMERIC(5, 4),
@@ -31,10 +31,10 @@ CREATE TABLE product_recommendations (
     CHECK (product_id <> recommended_product_id)
 );
 
-CREATE INDEX idx_product_recommendations_product
+CREATE INDEX IF NOT EXISTS idx_product_recommendations_product
     ON product_recommendations(product_id, rank, similarity_score DESC);
 
-CREATE TABLE faqs (
+CREATE TABLE IF NOT EXISTS faqs (
     id VARCHAR(50) PRIMARY KEY,
     chunk_id VARCHAR(50) UNIQUE,
     category VARCHAR(100),
@@ -51,13 +51,13 @@ CREATE TABLE faqs (
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE INDEX idx_faqs_category ON faqs(LOWER(category));
-CREATE INDEX idx_faqs_status ON faqs(status);
-CREATE INDEX idx_faqs_keywords ON faqs USING GIN(keywords);
+CREATE INDEX IF NOT EXISTS idx_faqs_category ON faqs(LOWER(category));
+CREATE INDEX IF NOT EXISTS idx_faqs_status ON faqs(status);
+CREATE INDEX IF NOT EXISTS idx_faqs_keywords ON faqs USING GIN(keywords);
 
 
 -- 4. Tabel Dummy Wishlist / Keranjang Belanja
-CREATE TABLE cart_items (
+CREATE TABLE IF NOT EXISTS cart_items (
     id VARCHAR(50) PRIMARY KEY,
     session_id VARCHAR(100) NOT NULL,
     product_id VARCHAR(50) NOT NULL REFERENCES products(id) ON DELETE CASCADE,
@@ -71,12 +71,12 @@ CREATE TABLE cart_items (
     UNIQUE (session_id, product_id, size, order_type)
 );
 
-CREATE INDEX idx_cart_items_session ON cart_items(session_id);
-CREATE INDEX idx_cart_items_product ON cart_items(product_id);
+CREATE INDEX IF NOT EXISTS idx_cart_items_session ON cart_items(session_id);
+CREATE INDEX IF NOT EXISTS idx_cart_items_product ON cart_items(product_id);
 
 
 -- 5. Tabel Simulasi Dummy Checkout / Pre-Order
-CREATE TABLE dummy_orders (
+CREATE TABLE IF NOT EXISTS dummy_orders (
     id VARCHAR(50) PRIMARY KEY,
     order_code VARCHAR(50) UNIQUE NOT NULL,
     session_id VARCHAR(100) NOT NULL,
@@ -100,12 +100,12 @@ CREATE TABLE dummy_orders (
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE INDEX idx_dummy_orders_session ON dummy_orders(session_id);
-CREATE INDEX idx_dummy_orders_code ON dummy_orders(order_code);
+CREATE INDEX IF NOT EXISTS idx_dummy_orders_session ON dummy_orders(session_id);
+CREATE INDEX IF NOT EXISTS idx_dummy_orders_code ON dummy_orders(order_code);
 
 
 -- 6. Tabel Snapshot Item Pesanan Dummy Checkout
-CREATE TABLE dummy_order_items (
+CREATE TABLE IF NOT EXISTS dummy_order_items (
     id VARCHAR(50) PRIMARY KEY,
     order_id VARCHAR(50) NOT NULL REFERENCES dummy_orders(id) ON DELETE CASCADE,
     product_id VARCHAR(50) REFERENCES products(id) ON DELETE SET NULL,
@@ -120,4 +120,4 @@ CREATE TABLE dummy_order_items (
     image_url TEXT
 );
 
-CREATE INDEX idx_dummy_order_items_order ON dummy_order_items(order_id);
+CREATE INDEX IF NOT EXISTS idx_dummy_order_items_order ON dummy_order_items(order_id);

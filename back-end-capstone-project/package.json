@@ -19,7 +19,9 @@
     "start": "node server.js",
     "dev": "node --watch server.js",
     "seed": "node database/seed.js",
-    "test": "node --test tests/**/*.test.js"
+    "test": "node --test tests/**/*.test.js",
+    "db:init": "node database/init.js",
+    "db:setup": "node database/init.js && node database/seed.js"
   },
   "keywords": [],
   "author": "",

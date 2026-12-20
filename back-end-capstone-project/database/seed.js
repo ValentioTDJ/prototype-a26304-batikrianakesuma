@@ -3,8 +3,13 @@ const fs = require('fs');
 const path = require('path');
 const { Pool } = require('pg');
 
+const shouldUseSsl =
+  process.env.DB_SSL === 'true' ||
+  /sslmode=require|neon\.tech|supabase\.co/i.test(process.env.DATABASE_URL || '');
+
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
+  ssl: shouldUseSsl ? { rejectUnauthorized: false } : false,
 });
 
 // Helper untuk memastikan format ukuran (sizes) selalu berupa Array

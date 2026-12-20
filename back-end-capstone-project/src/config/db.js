@@ -1,9 +1,13 @@
 const { Pool } = require('pg');
 const env = require('./env');
 
+const shouldUseSsl =
+  env.dbSsl || /sslmode=require|neon\.tech|supabase\.co/i.test(env.databaseUrl || '');
+
 const pool = new Pool({
   connectionString: env.databaseUrl || undefined,
-  ssl: env.dbSsl ? { rejectUnauthorized: false } : false,
+  ssl: shouldUseSsl ? { rejectUnauthorized: false } : false,
+  max: 5,
 });
 
 pool.on('error', (err) => {
